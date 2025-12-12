@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Piano Pro V19</title>
+    
+    <meta name="theme-color" content="#000000">
+    <link rel="manifest" href="manifest.json">
+    <link rel="icon" type="image/png" href="icon.png">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Teko:wght@500&display=swap" rel="stylesheet">
+    
+    <style>
+        body {
+            margin: 0; overflow: hidden; background: #000;
+            font-family: 'Teko', sans-serif;
+            touch-action: none; user-select: none;
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        /* CANVAS - CSS ile boyutlandırılır ama JS ile çözünürlük artırılır */
+        canvas { 
+            display: block; 
+            width: 100%; 
+            height: 100%;
+        }
+
+        /* EKRANLAR */
+        .screen {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.92); z-index: 100;
+            display: flex; flex-direction: column; justify-content: center; align-items: center;
+            color: white; text-align: center;
+            backdrop-filter: blur(10px); /* Modern bulanıklık efekti */
+        }
+        
+        h1 { 
+            font-size: 80px; margin: 0; letter-spacing: 2px; color: #fff; 
+            text-shadow: 0 0 40px #00E676; 
+        }
+        
+        /* İNDİRME BUTONU */
+        #install-app-btn {
+            background: linear-gradient(45deg, #00E676, #00C853);
+            color: #000; border: none; padding: 15px 40px;
+            border-radius: 50px; font-size: 22px; font-weight: bold; margin-bottom: 30px;
+            box-shadow: 0 0 20px rgba(0, 230, 118, 0.6);
+            cursor: pointer; display: none; /* JS ile kontrol edilecek */
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse { 0% { transform: scale(1); } 50% { transform: scale(1.05); } 100% { transform: scale(1); } }
+
+        .upload-btn {
+            border: 2px solid rgba(255,255,255,0.3); color: #fff; 
+            padding: 20px 60px; border-radius: 15px;
+            font-size: 30px; cursor: pointer; background: rgba(255,255,255,0.05); 
+            margin-top: 20px; transition: 0.2s;
+        }
+        .upload-btn:active { background: rgba(255,255,255,0.2); transform: scale(0.98); }
+        input[type=file] { display: none; }
+        
+        #start-btn, #restart-btn {
+            background: #fff; color: #000; border: none;
+            padding: 20px 100px; border-radius: 50px; font-size: 40px; font-weight: bold;
+            cursor: pointer; margin-top: 30px; box-shadow: 0 0 50px rgba(255, 255, 255, 0.3);
+        }
+
+        #game-over-screen { display: none; background: rgba(20, 0, 0, 0.95); }
+        #game-over-title { color: #ff3333; text-shadow: 0 0 50px red; margin-bottom: 10px; font-size: 100px;}
+        #final-score { font-size: 60px; color: white; margin-bottom: 30px; }
+
+        #status { color: #aaa; font-size: 24px; margin-top: 20px; min-height: 30px; }
+
+    </style>
+</head>
+<body>
+
+<div id="menu" class="screen">
+    <button id="install-app-btn">📲 UYGULAMAYI KUR</button>
+    <h1>PIANO PRO</h1>
+    <p style="color:#888; font-size: 24px;">High DPI & Smooth Flow</p>
+
+    <label class="upload-btn">
+        📂 Müzik Seç
+        <input type="file" id="audio-file" accept="audio/*">
+    </label>
+    
+    <div id="status"></div>
+    <button id="start-btn" onclick="startGame()">BAŞLAT</button>
+</div>
+
+<div id="game-over-screen" class="screen">
+    <h1 id="game-over-title">GAME OVER</h1>
+    <div id="final-score">Skor: 0</div>
+    <button id="restart-btn" onclick="restartGame()">🔄 TEKRAR</button>
+    <button class="upload-btn" onclick="goToMenu()" style="font-size: 20px; padding: 10px 30px; margin-top: 20px; border:none;">Menüye Dön</button>
+</div>
+
+<canvas id="gameCanvas"></canvas>
+
+<script>
+    // --- 1. PWA İNDİRME MANTIĞI (GELİŞMİŞ) ---
+    let deferredPrompt;
+    const installBtn = document.getElementById('install-app-btn');
+
+    // Eğer Android Chrome ise bu tetiklenir
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredPrompt = e;
+        installBtn.style.display = 'block';
+    });
+
+    installBtn.addEventListener('click', async () => {
+        if (deferredPrompt) {
+            deferredPrompt.prompt();
+            const { outcome } = await deferredPrompt.userChoice;
+            deferredPrompt = null;
+            installBtn.style.display = 'none';
+        } else {
+            // iOS veya PC için manuel uyarı
+            alert("Bu uygulamayı yüklemek için tarayıcı menüsünden (Paylaş veya 3 Nokta) 'Ana Ekrana Ekle' seçeneğini kullanın.");
+        }
+    });
+
+    // --- 2. OYUN AYARLARI ---
+    const BASE_SPEED = 0.8;  // Hız (DPI bağımsız)
+    const MAX_SPEED = 1.6; 
+    const LANE_COUNT = 4;
+    const POOL_SIZE = 60;     
+    const TILE_ASPECT_RATIO = 1.5; // Genişliğe göre yükseklik oranı
+
+    // --- 3. CANVAS (HIGH DPI / RETINA AYARI) ---
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d', { alpha: false }); 
+    
+    let cw, ch, laneW, dpr;
+    let hitZoneY; // Vuruş çizgisi konumu
+
+    function resize() {
+        // Cihazın piksel yoğunluğunu al (Retina ekranlarda 2 veya 3 olur)
+        dpr = window.devicePixelRatio || 1;
+        
+        // CSS boyutları (Görünen boyut)
+        canvas.style.width = window.innerWidth + 'px';
+        canvas.style.height = window.innerHeight + 'px';
+        
+        // Gerçek çizim boyutları (Piksel yoğunluğu ile çarpılmış)
+        cw = window.innerWidth * dpr;
+        ch = window.innerHeight * dpr;
+        
+        canvas.width = cw;
+        canvas.height = ch;
+        
+        // Çizim işlemlerini ölçekle
+        // NOT: ctx.scale kullanmıyoruz, koordinatları dpr ile çarpacağız.
+        // Bu daha keskin görüntü sağlar.
+        
+        laneW = cw / LANE_COUNT;
+        hitZoneY = ch - (200 * dpr); // Çizgi aşağıdan 200px (scaled) yukarıda
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // --- DEĞİŞKENLER ---
+    let isRunning = false;
+    let score = 0;
+    let feedbackText = "";
+    let feedbackAlpha = 0;
+    let currentSpeed = BASE_SPEED;
+    
+    let audioCtx, analyser, dataArray, source;
+    let audioBuffer = null;
+    let startTime = 0, songDuration = 0;
+    let lastSpawnTime = 0, lastEnergy = 0;
+
+    const tiles = []; 
+    for(let i=0; i<POOL_SIZE; i++) tiles.push({ active: false, x: 0, y: 0, w: 0, h: 0, lane: 0 });
+    const laneTouch = [false, false, false, false];
+
+    // UI Elements
+    const statusEl = document.getElementById('status');
+    const startBtn = document.getElementById('start-btn');
+    const menuEl = document.getElementById('menu');
+    const gameOverScreen = document.getElementById('game-over-screen');
+    const finalScoreEl = document.getElementById('final-score');
+
+    // --- MÜZİK YÜKLEME ---
+    document.getElementById('audio-file').addEventListener('change', function(e){
+        const file = e.target.files[0];
+        if(!file) return;
+        statusEl.innerText = "Yüksek Kalite İşleniyor...";
+        const reader = new FileReader();
+        reader.onload = function(ev) {
+            if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            audioCtx.decodeAudioData(ev.target.result, function(buffer) {
+                audioBuffer = buffer;
+                songDuration = buffer.duration;
+                statusEl.innerText = "Hazır!";
+                statusEl.style.color = "#00E676";
+                startBtn.style.display = 'block';
+            });
+        };
+        reader.readAsArrayBuffer(file);
+    });
+
+    // --- OYUN KONTROL ---
+    function startGame() {
+        menuEl.style.display = 'none';
+        initGame();
+    }
+    function restartGame() {
+        gameOverScreen.style.display = 'none';
+        initGame();
+    }
+    function goToMenu() { location.reload(); }
+
+    function initGame() {
+        score = 0;
+        currentSpeed = BASE_SPEED;
+        lastSpawnTime = 0;
+        lastEnergy = 0;
+        feedbackText = "";
+        tiles.forEach(t => t.active = false);
+
+        if(source) { try{ source.stop(); } catch(e){} }
+        
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 1024; // Daha detaylı analiz
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+        
+        source = audioCtx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.connect(analyser);
+        analyser.connect(audioCtx.destination);
+        source.start(0);
+        
+        startTime = audioCtx.currentTime;
+        isRunning = true;
+        
+        lastFrameTime = performance.now();
+        requestAnimationFrame(loop);
+    }
+
+    // --- GAME LOOP (DELTA TIME) ---
+    let lastFrameTime = 0;
+    function loop(timestamp) {
+        if(!isRunning) return;
+        let dt = timestamp - lastFrameTime;
+        lastFrameTime = timestamp;
+        
+        update(dt);
+        draw();
+        requestAnimationFrame(loop);
+    }
+
+    function update(dt) {
+        let currentTime = audioCtx.currentTime;
+        let elapsedTime = currentTime - startTime;
+        
+        if (elapsedTime >= songDuration) {
+            triggerGameOver("win"); return;
+        }
+
+        // Hızlanma
+        let progress = elapsedTime / songDuration;
+        currentSpeed = BASE_SPEED + (progress * (MAX_SPEED - BASE_SPEED));
+
+        // Ritim
+        analyser.getByteFrequencyData(dataArray);
+        let energy = 0;
+        for(let i=0; i<30; i++) energy += dataArray[i]; // Bass odaklı
+        let avgEnergy = energy / 30;
+
+        let now = Date.now();
+        let diff = avgEnergy - lastEnergy;
+        let minCooldown = 180; 
+
+        // Tuş Atma Mantığı (Bass veya Akış)
+        let isBeat = (diff > 10 && avgEnergy > 60);
+        let isFlow = (avgEnergy > 30 && (now - lastSpawnTime > 600));
+
+        if ((isBeat || isFlow) && (now - lastSpawnTime > minCooldown)) {
+            spawnTile();
+            // Çift Tuş (Çok güçlü vuruşlarda)
+            if (diff > 40 && avgEnergy > 180) {
+                spawnTile(true);
+            }
+            lastSpawnTime = now;
+        }
+        lastEnergy = avgEnergy;
+
+        // Hareket (Piksel/ms * dt * DPR) -> Retina ekranda daha hızlı gitmeli ki aynı görünsün
+        let moveAmount = currentSpeed * dt * dpr;
+
+        for(let i=0; i<POOL_SIZE; i++) {
+            let t = tiles[i];
+            if (!t.active) continue;
+
+            t.y += moveAmount;
+
+            // Ölüm Çizgisi
+            if (t.y > ch) {
+                triggerGameOver("fail");
+                return;
+            }
+        }
+        
+        if(feedbackAlpha > 0) feedbackAlpha -= 0.05;
+    }
+
+    function spawnTile(forceDifferent = false) {
+        let t = null;
+        for(let i=0; i<POOL_SIZE; i++) { if (!tiles[i].active) { t = tiles[i]; break; } }
+        if (!t) return;
+
+        let lane = Math.floor(Math.random() * LANE_COUNT);
+        
+        // Çift tuşsa veya üst üste geldiyse şerit değiştir
+        if (forceDifferent || tiles.find(x => x.active && x.lane === lane && x.y < 0)) {
+             lane = (lane + Math.floor(Math.random() * 3) + 1) % LANE_COUNT;
+        }
+
+        t.active = true;
+        t.lane = lane;
+        t.w = laneW; // Şerit genişliği kadar
+        t.h = 300 * dpr; // Yükseklik (DPR uyumlu)
+        t.x = lane * laneW;
+        t.y = -t.h - (100 * dpr);
+    }
+
+    function triggerGameOver(reason) {
+        isRunning = false;
+        if(source) { try{ source.stop(); } catch(e){} }
+        
+        const title = document.getElementById('game-over-title');
+        if(reason === "win") {
+            title.innerText = "TEBRİKLER!";
+            title.style.color = "#00E676";
+        } else {
+            title.innerText = "YANDIN!";
+            title.style.color = "#ff3333";
+        }
+        document.getElementById('final-score').innerText = "Skor: " + score;
+        gameOverScreen.style.display = 'flex';
+    }
+
+    // --- ÇİZİM (HIGH QUALITY) ---
+    function draw() {
+        // Arka Plan
+        ctx.fillStyle = "#000";
+        ctx.fillRect(0, 0, cw, ch);
+
+        // Şeritler
+        ctx.strokeStyle = "#222";
+        ctx.lineWidth = 2 * dpr;
+        ctx.beginPath();
+        for(let i=1; i<LANE_COUNT; i++) {
+            ctx.moveTo(i * laneW, 0);
+            ctx.lineTo(i * laneW, ch);
+        }
+        ctx.stroke();
+
+        // Dokunma Efekti (Lazerimsi)
+        for(let i=0; i<LANE_COUNT; i++) {
+            if (laneTouch[i]) {
+                let grad = ctx.createLinearGradient(0, ch, 0, 0);
+                grad.addColorStop(0, "rgba(255, 255, 255, 0.2)");
+                grad.addColorStop(1, "transparent");
+                ctx.fillStyle = grad;
+                ctx.fillRect(i * laneW, 0, laneW, ch);
+            }
+        }
+
+        // Vuruş Çizgisi
+        ctx.shadowBlur = 20 * dpr;
+        ctx.shadowColor = "#00E676";
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0, hitZoneY, cw, 4 * dpr);
+        ctx.shadowBlur = 0;
+
+        // Tuşlar
+        for(let i=0; i<POOL_SIZE; i++) {
+            let t = tiles[i];
+            if (!t.active) continue;
+
+            // Tuş Gövdesi (Beyaz)
+            ctx.fillStyle = "#fff"; 
+            // Kenarlardan biraz boşluk bırak
+            let padding = 5 * dpr;
+            ctx.fillRect(t.x + padding, t.y, t.w - (padding*2), t.h);
+            
+            // 3D Alt Kısım
+            ctx.fillStyle = "#bbb"; 
+            ctx.fillRect(t.x + padding, t.y + t.h - (20*dpr), t.w - (padding*2), 20*dpr);
+        }
+
+        // Skor
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold " + (100 * dpr) + "px Teko";
+        ctx.fillText(score, cw / 2, 150 * dpr);
+
+        // Feedback
+        if (feedbackAlpha > 0) {
+            ctx.globalAlpha = feedbackAlpha;
+            ctx.fillStyle = "#FFD700";
+            ctx.font = "bold " + (60 * dpr) + "px Teko";
+            ctx.fillText(feedbackText, cw / 2, 300 * dpr);
+            ctx.globalAlpha = 1;
+        }
+    }
+
+    // --- INPUT (DPR UYUMLU) ---
+    function handleInputStart(x, y) {
+        // Gelen koordinatlar CSS pikselidir, DPR ile çarpıp Canvas koordinatına çevir
+        let canvasX = x * dpr;
+        let lane = Math.floor(canvasX / laneW);
+        if (lane >= 0 && lane < LANE_COUNT) {
+            laneTouch[lane] = true;
+            checkHit(lane);
+        }
+    }
+    function handleInputEnd(x) {
+        let canvasX = x * dpr;
+        let lane = Math.floor(canvasX / laneW);
+        if (lane >= 0 && lane < LANE_COUNT) laneTouch[lane] = false;
+    }
+
+    canvas.addEventListener('touchstart', (e) => {
+        e.preventDefault();
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            handleInputStart(e.changedTouches[i].clientX, e.changedTouches[i].clientY);
+        }
+    }, {passive: false});
+
+    canvas.addEventListener('touchend', (e) => {
+        e.preventDefault();
+        for (let i = 0; i < e.changedTouches.length; i++) {
+            handleInputEnd(e.changedTouches[i].clientX);
+        }
+    });
+    
+    canvas.addEventListener('mousedown', (e) => handleInputStart(e.clientX, e.clientY));
+    canvas.addEventListener('mouseup', (e) => handleInputEnd(e.clientX));
+
+    function checkHit(lane) {
+        // Toleransları DPR'a göre ayarla
+        let perfectDist = 50 * dpr;
+        let lateDist = 150 * dpr;
+
+        let hitTile = null;
+        let maxY = -9999;
+
+        for(let i=0; i<POOL_SIZE; i++) {
+            let t = tiles[i];
+            if (t.active && t.lane === lane) {
+                let tileBottom = t.y + t.h;
+                // Çizgiye yakın mı?
+                if (tileBottom > hitZoneY - lateDist && t.y < ch) {
+                    if(t.y > maxY) { maxY = t.y; hitTile = t; }
+                }
+            }
+        }
+
+        if (hitTile) {
+            let tileBottom = hitTile.y + hitTile.h;
+            let distance = Math.abs(tileBottom - hitZoneY);
+
+            if (distance < perfectDist) {
+                score += 100; feedbackText = "PERFECT";
+            } else {
+                score += 50; feedbackText = "GOOD";
+            }
+            
+            feedbackAlpha = 1;
+            hitTile.active = false;
+        }
+    }
+    
+    if ('serviceWorker' in navigator) { navigator.serviceWorker.register('./sw.js'); }
+</script>
+</body>
+</html>
